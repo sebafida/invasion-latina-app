@@ -69,7 +69,7 @@ class Event(Base):
     description = Column(Text, nullable=True)
     event_date = Column(DateTime(timezone=True), nullable=False, index=True)
     venue_name = Column(String(255), default='Mirano Continental')
-    venue_address = Column(String(500), default='Chauss√©e de Louvain 38, 1210 Brussels')
+    venue_address = Column(String(500), default='Chaussée de Louvain 38, 1210 Brussels')
     
     lineup = Column(JSON, default=list)
     ticket_categories = Column(JSON, default=list)
@@ -257,6 +257,7 @@ class AppSettings(Base):
     current_event_id = Column(String(36), nullable=True)
     loyalty_qr_version = Column(Integer, default=1)
     rewards_catalog = Column(JSON, nullable=True)  # [{points, title_fr/en/es/nl, icon, claimable}]
+    valet_enabled = Column(Boolean, default=True)  # service voiturier ON/OFF
     
     # Welcome content (multilingual)
     welcome_content = Column(JSON, nullable=True)
@@ -456,3 +457,37 @@ class NotificationSent(Base):
     recipients_count = Column(Integer, default=0)
     
     sent_at = Column(DateTime(timezone=True), server_default=func.now())
+
+# ============ VALET (VOITURIER) ============
+class ValetRequest(Base):
+    __tablename__ = 'valet_requests'
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    user_id = Column(String(36), nullable=False, index=True)
+    event_id = Column(String(36), nullable=False, index=True)
+
+    plate = Column(String(20), nullable=False)
+    car_model = Column(String(100), nullable=False)
+    passengers = Column(Integer, nullable=False, default=3)
+
+    # Créneau d'arrivée (début du quart d'heure, UTC)
+    slot_start = Column(DateTime(timezone=True), nullable=False, index=True)
+
+    # pending/accepted/declined/proposed/car_requested/car_coming/completed/cancelled
+    status = Column(String(30), default='accepted', index=True)
+    valet_message = Column(Text, nullable=True)
+    proposed_slot_start = Column(DateTime(timezone=True), nullable=True)
+    handled_by = Column(String(36), nullable=True)  # valet user_id
+
+    # Départ : demande du véhicule
+    retrieval_requested_at = Column(DateTime(timezone=True), nullable=True)
+    retrieval_eta_minutes = Column(Integer, nullable=True)
+    retrieval_message = Column(Text, nullable=True)
+    retrieval_answered_at = Column(DateTime(timezone=True), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index('ix_valet_event_slot', 'event_id', 'slot_start'),
+    )
