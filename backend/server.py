@@ -3834,13 +3834,61 @@ async def get_admin_stats(
         select(func.count()).select_from(VIPBooking).where(VIPBooking.status == "pending")
     )).scalar()
     total_orders = (await db.execute(select(func.count()).select_from(Order))).scalar()
-    
+
+    now = datetime.now(timezone.utc)
+    d7 = now - timedelta(days=7)
+    d30 = now - timedelta(days=30)
+
+    async def count(stmt):
+        return (await db.execute(stmt)).scalar() or 0
+
+    new_users_7d = await count(select(func.count()).select_from(User).where(User.created_at >= d7))
+    new_users_30d = await count(select(func.count()).select_from(User).where(User.created_at >= d30))
+    push_enabled = await count(
+        select(func.count()).select_from(User)
+        .where(User.push_token != None, User.push_token != "")
+    )
+    active_7d = await count(
+        select(func.count()).select_from(User).where(User.push_token_updated_at >= d7)
+    )
+    total_scans = await count(select(func.count()).select_from(EventQRScan))
+    scans_30d = await count(
+        select(func.count()).select_from(EventQRScan).where(EventQRScan.scanned_at >= d30)
+    )
+    coins_distributed = (await db.execute(select(func.coalesce(func.sum(User.loyalty_points), 0)))).scalar() or 0
+    total_song_requests = await count(select(func.count()).select_from(SongRequest))
+    song_requests_30d = await count(
+        select(func.count()).select_from(SongRequest).where(SongRequest.requested_at >= d30)
+    )
+    bookings_30d = await count(
+        select(func.count()).select_from(VIPBooking).where(VIPBooking.submitted_at >= d30)
+    )
+    valet_total = await count(select(func.count()).select_from(ValetRequest))
+    valet_active = await count(
+        select(func.count()).select_from(ValetRequest)
+        .where(ValetRequest.status.in_(VALET_ACTIVE_STATUSES))
+    )
+    vouchers_claimed = await count(select(func.count()).select_from(FreeEntryVoucher))
+
     return {
         "total_users": total_users,
+        "new_users_7d": new_users_7d,
+        "new_users_30d": new_users_30d,
+        "push_enabled": push_enabled,
+        "active_7d": active_7d,
         "total_events": total_events,
         "total_bookings": total_bookings,
         "pending_bookings": pending_bookings,
-        "total_orders": total_orders
+        "bookings_30d": bookings_30d,
+        "total_orders": total_orders,
+        "total_scans": total_scans,
+        "scans_30d": scans_30d,
+        "coins_distributed": coins_distributed,
+        "total_song_requests": total_song_requests,
+        "song_requests_30d": song_requests_30d,
+        "valet_total": valet_total,
+        "valet_active": valet_active,
+        "vouchers_claimed": vouchers_claimed
     }
 
 # ============ NOTIFICATION PREFERENCES ============
