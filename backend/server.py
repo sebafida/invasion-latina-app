@@ -702,14 +702,16 @@ async def _send_email(to_email: str, subject: str, body: str) -> bool:
     """Envoie un email texte via SMTP (False si non configur√© ou √©chec)."""
     import smtplib
     from email.mime.text import MIMEText
+    from email.header import Header
 
     if not settings.smtp_host or not settings.smtp_user or not settings.smtp_password:
         return False
 
     def _send():
         msg = MIMEText(body, "plain", "utf-8")
-        msg["Subject"] = subject
-        msg["From"] = settings.smtp_user
+        # Header() encode correctement les accents/tirets du sujet (RFC 2047)
+        msg["Subject"] = Header(subject, "utf-8")
+        msg["From"] = f"Invasion Latina <{settings.smtp_user}>"
         msg["To"] = to_email
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
             server.starttls()
