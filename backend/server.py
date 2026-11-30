@@ -37,7 +37,7 @@ from models_supabase import (
     FreeEntryVoucher, AppSettings, DJ, Photo, Aftermovie,
     LoyaltyCheckin, LoyaltyReward, LoyaltyTransaction,
     NotificationPreference, ConsentLog, EventQRCode, EventQRScan,
-    Referral, NotificationSent
+    Referral, NotificationSent, ValetRequest
 )
 
 # Import existing modules
@@ -2114,6 +2114,519 @@ async def claim_free_entry(
     }
 
 # ============ LEADERBOARD ============
+
+# ============ VALET (VOITURIER) ============
+
+VALET_SLOT_CAPACITY = 3          # voitures max par créneau de 15 min
+VALET_SLOT_MINUTES = 15
+VALET_WINDOW_BEFORE_MIN = 30     # créneaux dès 30 min avant le début de l'événement
+VALET_WINDOW_AFTER_MIN = 180     # jusqu'à 3h après
+
+# Statuts occupant une place dans un créneau
+VALET_ACTIVE_STATUSES = ('accepted', 'pending', 'car_requested', 'car_coming')
+
+
+async def _is_valet_enabled(db: AsyncSession) -> bool:
+    result = await db.execute(select(AppSettings).where(AppSettings.id == 'global'))
+    app_settings = result.scalar_one_or_none()
+    enabled = getattr(app_settings, 'valet_enabled', True) if app_settings else True
+    return True if enabled is None else bool(enabled)
+
+async def get_current_valet(current_user: User = Depends(get_current_user_supabase)):
+    """Accès réservé aux voituriers (et admins)."""
+    if current_user.role not in ('valet', 'admin'):
+        raise HTTPException(status_code=403, detail="Valet access required")
+    return current_user
+
+
+async def send_push_notification_to_valets(title: str, body: str, data: dict = None, db: AsyncSession = None):
+    """Push à tous les comptes voiturier."""
+    if not db:
+        return 0
+    try:
+        result = await db.execute(
+            select(User).where(
+                User.role == 'valet',
+                User.push_token != None,
+                User.push_token != ""
+            )
+        )
+        valets = result.scalars().all()
+        messages = [
+            {"to": v.push_token, "sound": "default", "title": title, "body": body, "data": data or {}}
+            for v in valets
+            if v.push_token and v.push_token.startswith("ExponentPushToken")
+        ]
+        if not messages:
+            return 0
+        async with httpx.AsyncClient() as client:
+            await client.post(
+                "https://exp.host/--/api/v2/push/send",
+                json=messages,
+                headers={"Content-Type": "application/json"}
+            )
+        return len(messages)
+    except Exception as e:
+        logger.error(f"Error sending push to valets: {e}")
+        return 0
+
+
+def _valet_slot_window(event: Event):
+    """Fenêtre des créneaux pour un événement."""
+    start = event.event_date - timedelta(minutes=VALET_WINDOW_BEFORE_MIN)
+    # aligné sur le quart d'heure
+    start = start.replace(minute=(start.minute // VALET_SLOT_MINUTES) * VALET_SLOT_MINUTES,
+                          second=0, microsecond=0)
+    end = event.event_date + timedelta(minutes=VALET_WINDOW_AFTER_MIN)
+    return start, end
+
+
+def _valet_request_to_dict(r: ValetRequest, user_name: str = None):
+    return {
+        "id": r.id,
+        "user_id": r.user_id,
+        "user_name": user_name,
+        "event_id": r.event_id,
+        "plate": r.plate,
+        "car_model": r.car_model,
+        "passengers": r.passengers,
+        "slot_start": r.slot_start.isoformat() if r.slot_start else None,
+        "status": r.status,
+        "valet_message": r.valet_message,
+        "proposed_slot_start": r.proposed_slot_start.isoformat() if r.proposed_slot_start else None,
+        "retrieval_requested_at": r.retrieval_requested_at.isoformat() if r.retrieval_requested_at else None,
+        "retrieval_eta_minutes": r.retrieval_eta_minutes,
+        "retrieval_message": r.retrieval_message,
+    }
+
+
+@app.get("/api/valet/slots/{event_id}")
+async def get_valet_slots(
+    event_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_supabase)
+):
+    """Créneaux d'arrivée avec disponibilité (3 voitures max / 15 min)."""
+    result = await db.execute(select(Event).where(Event.id == event_id))
+    event = result.scalar_one_or_none()
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+
+    enabled = await _is_valet_enabled(db)
+    if not enabled:
+        return {"event_id": event_id, "enabled": False, "slots": []}
+
+    start, end = _valet_slot_window(event)
+
+    # Comptage des demandes actives groupées par créneau
+    counts_result = await db.execute(
+        select(ValetRequest.slot_start, func.count(ValetRequest.id))
+        .where(
+            ValetRequest.event_id == event_id,
+            ValetRequest.status.in_(VALET_ACTIVE_STATUSES),
+        )
+        .group_by(ValetRequest.slot_start)
+    )
+    counts = {row[0]: row[1] for row in counts_result.all()}
+
+    slots = []
+    cursor = start
+    while cursor < end:
+        used = counts.get(cursor, 0)
+        slots.append({
+            "slot_start": cursor.isoformat(),
+            "used": used,
+            "capacity": VALET_SLOT_CAPACITY,
+            "full": used >= VALET_SLOT_CAPACITY,
+        })
+        cursor = cursor + timedelta(minutes=VALET_SLOT_MINUTES)
+
+    return {"event_id": event_id, "enabled": True, "slots": slots}
+
+
+class ValetRequestCreate(BaseModel):
+    event_id: str
+    plate: str = Field(..., min_length=2, max_length=20)
+    car_model: str = Field(..., min_length=2, max_length=100)
+    passengers: int = Field(..., ge=3, le=8)
+    slot_start: datetime
+    conditions_accepted: bool
+
+
+@app.post("/api/valet/request")
+@limiter.limit("5/minute")
+async def create_valet_request(
+    request: Request,
+    data: ValetRequestCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_supabase)
+):
+    """Réserver un créneau voiturier (accepté automatiquement si place libre)."""
+    if not await _is_valet_enabled(db):
+        raise HTTPException(status_code=503, detail="Valet service is disabled for this event")
+
+    if not data.conditions_accepted:
+        raise HTTPException(status_code=400, detail="Conditions must be accepted")
+
+    result = await db.execute(select(Event).where(Event.id == data.event_id))
+    event = result.scalar_one_or_none()
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+
+    slot = data.slot_start
+    if slot.tzinfo is None:
+        slot = slot.replace(tzinfo=timezone.utc)
+    start, end = _valet_slot_window(event)
+    if slot < start or slot >= end or slot.minute % VALET_SLOT_MINUTES != 0:
+        raise HTTPException(status_code=400, detail="Invalid slot")
+
+    # Une seule demande active par utilisateur et par événement
+    existing = await db.execute(
+        select(ValetRequest).where(
+            ValetRequest.user_id == current_user.id,
+            ValetRequest.event_id == data.event_id,
+            ValetRequest.status.in_(VALET_ACTIVE_STATUSES + ('proposed',)),
+        )
+    )
+    if existing.scalar_one_or_none():
+        raise HTTPException(status_code=409, detail="You already have a valet request for this event")
+
+    # Capacité du créneau (verrou sur les lignes du créneau)
+    slot_rows = await db.execute(
+        select(ValetRequest)
+        .where(
+            ValetRequest.event_id == data.event_id,
+            ValetRequest.slot_start == slot,
+            ValetRequest.status.in_(VALET_ACTIVE_STATUSES),
+        )
+        .with_for_update()
+    )
+    if len(slot_rows.scalars().all()) >= VALET_SLOT_CAPACITY:
+        raise HTTPException(status_code=409, detail="Slot is full")
+
+    valet_request = ValetRequest(
+        user_id=current_user.id,
+        event_id=data.event_id,
+        plate=data.plate.strip().upper(),
+        car_model=data.car_model.strip(),
+        passengers=data.passengers,
+        slot_start=slot,
+        status='accepted',
+    )
+    db.add(valet_request)
+    await db.commit()
+    await db.refresh(valet_request)
+
+    slot_local = slot.strftime('%H:%M')
+    await send_push_notification_to_valets(
+        "Nouvelle demande voiturier",
+        f"{current_user.name} - {data.car_model} ({valet_request.plate}) - créneau {slot_local}",
+        data={"type": "valet_new_request", "request_id": valet_request.id, "event_id": data.event_id},
+        db=db,
+    )
+
+    return _valet_request_to_dict(valet_request)
+
+
+@app.get("/api/valet/my-request/{event_id}")
+async def get_my_valet_request(
+    event_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_supabase)
+):
+    """Ma demande voiturier pour cet événement."""
+    result = await db.execute(
+        select(ValetRequest)
+        .where(
+            ValetRequest.user_id == current_user.id,
+            ValetRequest.event_id == event_id,
+            ValetRequest.status != 'cancelled',
+        )
+        .order_by(ValetRequest.created_at.desc())
+        .limit(1)
+    )
+    r = result.scalar_one_or_none()
+    return {"request": _valet_request_to_dict(r) if r else None}
+
+
+@app.post("/api/valet/my-request/{request_id}/cancel")
+async def cancel_my_valet_request(
+    request_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_supabase)
+):
+    result = await db.execute(
+        select(ValetRequest).where(ValetRequest.id == request_id, ValetRequest.user_id == current_user.id)
+    )
+    r = result.scalar_one_or_none()
+    if not r:
+        raise HTTPException(status_code=404, detail="Request not found")
+    r.status = 'cancelled'
+    await db.commit()
+    await send_push_notification_to_valets(
+        "Demande annulée",
+        f"{current_user.name} a annulé sa demande voiturier ({r.plate})",
+        data={"type": "valet_cancelled", "request_id": r.id},
+        db=db,
+    )
+    return {"success": True}
+
+
+@app.post("/api/valet/my-request/{request_id}/accept-proposal")
+async def accept_valet_proposal(
+    request_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_supabase)
+):
+    """La cliente accepte le créneau alternatif proposé par le voiturier."""
+    result = await db.execute(
+        select(ValetRequest).where(ValetRequest.id == request_id, ValetRequest.user_id == current_user.id)
+    )
+    r = result.scalar_one_or_none()
+    if not r or r.status != 'proposed' or not r.proposed_slot_start:
+        raise HTTPException(status_code=400, detail="No proposal to accept")
+
+    slot_rows = await db.execute(
+        select(ValetRequest)
+        .where(
+            ValetRequest.event_id == r.event_id,
+            ValetRequest.slot_start == r.proposed_slot_start,
+            ValetRequest.status.in_(VALET_ACTIVE_STATUSES),
+        )
+        .with_for_update()
+    )
+    if len(slot_rows.scalars().all()) >= VALET_SLOT_CAPACITY:
+        raise HTTPException(status_code=409, detail="Slot is full")
+
+    r.slot_start = r.proposed_slot_start
+    r.proposed_slot_start = None
+    r.status = 'accepted'
+    await db.commit()
+
+    await send_push_notification_to_valets(
+        "Créneau alternatif accepté",
+        f"{current_user.name} a accepté le créneau {r.slot_start.strftime('%H:%M')} ({r.plate})",
+        data={"type": "valet_proposal_accepted", "request_id": r.id},
+        db=db,
+    )
+    return _valet_request_to_dict(r)
+
+
+@app.post("/api/valet/my-request/{request_id}/retrieve")
+@limiter.limit("5/minute")
+async def request_my_car(
+    request: Request,
+    request_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_supabase)
+):
+    """Demander son véhicule (départ)."""
+    result = await db.execute(
+        select(ValetRequest).where(ValetRequest.id == request_id, ValetRequest.user_id == current_user.id)
+    )
+    r = result.scalar_one_or_none()
+    if not r or r.status not in ('accepted', 'car_requested', 'car_coming'):
+        raise HTTPException(status_code=400, detail="No active valet request")
+
+    r.status = 'car_requested'
+    r.retrieval_requested_at = datetime.now(timezone.utc)
+    r.retrieval_eta_minutes = None
+    r.retrieval_message = None
+    await db.commit()
+
+    await send_push_notification_to_valets(
+        "Véhicule demandé",
+        f"{current_user.name} demande sa voiture : {r.car_model} ({r.plate})",
+        data={"type": "valet_retrieve", "request_id": r.id},
+        db=db,
+    )
+    return {"success": True, "status": r.status}
+
+
+# ---- Côté voiturier ----
+
+@app.get("/api/valet/requests/{event_id}")
+async def valet_list_requests(
+    event_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_valet)
+):
+    """Toutes les demandes de l'événement, triées par créneau."""
+    result = await db.execute(
+        select(ValetRequest, User.name)
+        .join(User, User.id == ValetRequest.user_id)
+        .where(ValetRequest.event_id == event_id, ValetRequest.status != 'cancelled')
+        .order_by(ValetRequest.slot_start.asc(), ValetRequest.created_at.asc())
+    )
+    return {
+        "requests": [_valet_request_to_dict(r, user_name=name) for r, name in result.all()]
+    }
+
+
+class ValetDecision(BaseModel):
+    action: str = Field(..., pattern="^(accept|decline|propose)$")
+    message: Optional[str] = Field(None, max_length=500)
+    proposed_slot_start: Optional[datetime] = None
+
+
+@app.put("/api/valet/requests/{request_id}")
+async def valet_update_request(
+    request_id: str,
+    data: ValetDecision,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_valet)
+):
+    """Confirmer / refuser / proposer un autre créneau."""
+    result = await db.execute(select(ValetRequest).where(ValetRequest.id == request_id))
+    r = result.scalar_one_or_none()
+    if not r:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    r.handled_by = current_user.id
+    r.valet_message = data.message
+
+    if data.action == 'accept':
+        r.status = 'accepted'
+        title, body = "Voiturier confirmé", f"Ton créneau de {r.slot_start.strftime('%H:%M')} est confirmé. À très vite !"
+    elif data.action == 'decline':
+        r.status = 'declined'
+        title = "Demande voiturier refusée"
+        body = data.message or "Ton créneau n'est malheureusement plus disponible."
+    else:  # propose
+        if not data.proposed_slot_start:
+            raise HTTPException(status_code=400, detail="proposed_slot_start required")
+        p = data.proposed_slot_start
+        if p.tzinfo is None:
+            p = p.replace(tzinfo=timezone.utc)
+        r.status = 'proposed'
+        r.proposed_slot_start = p
+        title = "Nouveau créneau proposé"
+        body = f"Le voiturier te propose {p.strftime('%H:%M')} à la place. Ouvre l'app pour accepter."
+
+    await db.commit()
+    await send_push_notification_to_user(
+        r.user_id, title, body,
+        data={"type": "valet_update", "request_id": r.id},
+        db=db,
+    )
+    return _valet_request_to_dict(r)
+
+
+class ValetRetrievalResponse(BaseModel):
+    eta_minutes: Optional[int] = Field(None, ge=1, le=120)
+    message: Optional[str] = Field(None, max_length=500)
+
+
+@app.post("/api/valet/requests/{request_id}/retrieval-response")
+async def valet_retrieval_response(
+    request_id: str,
+    data: ValetRetrievalResponse,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_valet)
+):
+    """Réponse du voiturier à une demande de véhicule (5/10/15 min ou message libre)."""
+    if data.eta_minutes is None and not data.message:
+        raise HTTPException(status_code=400, detail="eta_minutes or message required")
+
+    result = await db.execute(select(ValetRequest).where(ValetRequest.id == request_id))
+    r = result.scalar_one_or_none()
+    if not r or r.status != 'car_requested':
+        raise HTTPException(status_code=400, detail="No pending car request")
+
+    r.status = 'car_coming'
+    r.retrieval_eta_minutes = data.eta_minutes
+    r.retrieval_message = data.message
+    r.retrieval_answered_at = datetime.now(timezone.utc)
+    r.handled_by = current_user.id
+    await db.commit()
+
+    if data.message:
+        body = data.message
+    else:
+        body = f"Nous allons chercher ton véhicule. Il sera là dans {data.eta_minutes} minutes."
+
+    await send_push_notification_to_user(
+        r.user_id, "Ton véhicule arrive", body,
+        data={"type": "valet_car_coming", "request_id": r.id},
+        db=db,
+    )
+    return _valet_request_to_dict(r)
+
+
+# ---- Côté admin : service voiturier ON/OFF ----
+
+class ValetSettingsUpdate(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/valet/settings")
+async def get_valet_settings(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_supabase)
+):
+    return {"enabled": await _is_valet_enabled(db)}
+
+
+@app.put("/api/admin/valet-settings")
+async def admin_set_valet_settings(
+    data: ValetSettingsUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_supabase)
+):
+    """Activer/désactiver le service voiturier (quand les voituriers sont absents)."""
+    result = await db.execute(select(AppSettings).where(AppSettings.id == 'global'))
+    app_settings = result.scalar_one_or_none()
+    if not app_settings:
+        raise HTTPException(status_code=404, detail="Settings not found")
+    app_settings.valet_enabled = data.enabled
+    await db.commit()
+    return {"success": True, "enabled": data.enabled}
+
+# ---- Côté admin : gestion des 4 profils voiturier ----
+
+@app.get("/api/admin/valets")
+async def admin_list_valets(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_supabase)
+):
+    result = await db.execute(select(User).where(User.role == 'valet'))
+    return {
+        "valets": [{"id": u.id, "name": u.name, "email": u.email} for u in result.scalars().all()],
+        "max": 4,
+    }
+
+
+class ValetRoleUpdate(BaseModel):
+    enabled: bool
+
+
+@app.put("/api/admin/users/{user_id}/valet")
+async def admin_set_valet_role(
+    user_id: str,
+    data: ValetRoleUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_supabase)
+):
+    """Donner/retirer le rôle voiturier (4 profils maximum)."""
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.role == 'admin':
+        raise HTTPException(status_code=400, detail="Cannot change an admin account")
+
+    if data.enabled:
+        count_result = await db.execute(select(func.count(User.id)).where(User.role == 'valet'))
+        if (count_result.scalar() or 0) >= 4 and user.role != 'valet':
+            raise HTTPException(status_code=409, detail="Maximum 4 valet profiles")
+        user.role = 'valet'
+    else:
+        if user.role == 'valet':
+            user.role = 'user'
+
+    await db.commit()
+    return {"success": True, "user_id": user.id, "role": user.role}
+
 
 # ============ REWARDS CATALOG ============
 
