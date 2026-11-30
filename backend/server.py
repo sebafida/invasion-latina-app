@@ -701,18 +701,18 @@ async def login(request: Request, credentials: UserLogin, db: AsyncSession = Dep
 async def _send_email(to_email: str, subject: str, body: str) -> bool:
     """Envoie un email texte via SMTP (False si non configur√© ou √©chec)."""
     import smtplib
-    from email.mime.text import MIMEText
-    from email.header import Header
+    from email.message import EmailMessage
 
     if not settings.smtp_host or not settings.smtp_user or not settings.smtp_password:
         return False
 
     def _send():
-        msg = MIMEText(body, "plain", "utf-8")
-        # Header() encode correctement les accents/tirets du sujet (RFC 2047)
-        msg["Subject"] = Header(subject, "utf-8")
+        # EmailMessage (API moderne) encode correctement les en-t√™tes accentu√©s
+        msg = EmailMessage()
+        msg["Subject"] = subject
         msg["From"] = f"Invasion Latina <{settings.smtp_user}>"
         msg["To"] = to_email
+        msg.set_content(body, charset="utf-8")
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
             server.starttls()
             server.login(settings.smtp_user, settings.smtp_password)
