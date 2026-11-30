@@ -2553,6 +2553,36 @@ async def valet_retrieval_response(
     return _valet_request_to_dict(r)
 
 
+@app.post("/api/valet/requests/{request_id}/car-ready")
+async def valet_car_ready(
+    request_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_valet)
+):
+    """La voiture est avancée devant le lieu : notification finale à la cliente."""
+    result = await db.execute(select(ValetRequest).where(ValetRequest.id == request_id))
+    r = result.scalar_one_or_none()
+    if not r or r.status not in ('car_requested', 'car_coming'):
+        raise HTTPException(status_code=400, detail="No active car request")
+
+    r.status = 'completed'
+    r.handled_by = current_user.id
+    await db.commit()
+
+    event_result = await db.execute(select(Event).where(Event.id == r.event_id))
+    event = event_result.scalar_one_or_none()
+    venue = event.venue_name if event and event.venue_name else "le lieu de la soirée"
+
+    await send_push_notification_to_user(
+        r.user_id,
+        "Ta voiture est là !",
+        f"Ta voiture t'attend devant {venue}. Bonne route !",
+        data={"type": "valet_car_ready", "request_id": r.id},
+        db=db,
+    )
+    return _valet_request_to_dict(r)
+
+
 # ---- Côté admin : service voiturier ON/OFF ----
 
 class ValetSettingsUpdate(BaseModel):
