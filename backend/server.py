@@ -6,11 +6,12 @@ This is the Supabase/PostgreSQL version of the backend.
 The MongoDB version remains in server.py for now.
 When ready to switch, rename this file to server.py
 
-⚠️  IMPORTANT: This uses MOCK Firebase and Stripe services
+‚ö†Ô∏è  IMPORTANT: This uses MOCK Firebase and Stripe services
 """
 
 import os
 import secrets
+import asyncio
 from fastapi import FastAPI, HTTPException, Depends, Query, Body, File, UploadFile, Request
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,7 +25,7 @@ import logging
 import json
 import uuid
 
-# 1.4 - Rate Limiting pour protéger contre les attaques brute force
+# 1.4 - Rate Limiting pour prot√©ger contre les attaques brute force
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -252,7 +253,7 @@ class TicketResponse(BaseModel):
     purchase_date: datetime
 
 
-# 1.7 - Validation Pydantic améliorée
+# 1.7 - Validation Pydantic am√©lior√©e
 class TicketPurchase(BaseModel):
     event_id: str
     ticket_category: str
@@ -264,11 +265,11 @@ class EventCreate(BaseModel):
     description: str
     event_date: datetime
     venue_name: str = "Mirano Continental"
-    venue_address: str = "Chaussée de Louvain 38, 1210 Brussels"
+    venue_address: str = "Chauss√©e de Louvain 38, 1210 Brussels"
     lineup: List[Dict[str, str]] = []
     ticket_categories: List[Dict[str, Any]] = []
 
-# 1.7 - Validation Pydantic pour les données d'authentification sociale
+# 1.7 - Validation Pydantic pour les donn√©es d'authentification sociale
 class SocialAuthData(BaseModel):
     provider: str = Field(..., pattern="^(apple|google)$")  # Seulement apple ou google
     id_token: str = Field(..., min_length=10, max_length=5000)
@@ -285,30 +286,68 @@ logger = logging.getLogger(__name__)
 
 # ============ LIFECYCLE MANAGEMENT ============
 
+async def _event_reminder_loop():
+    """Toutes les heures : rappel push J-1 pour les √©v√©nements dans les prochaines 24h."""
+    while True:
+        try:
+            async with AsyncSessionLocal() as db:
+                now = datetime.now(timezone.utc)
+                window_end = now + timedelta(hours=24)
+                result = await db.execute(
+                    select(Event).where(Event.event_date > now, Event.event_date <= window_end)
+                )
+                for event in result.scalars().all():
+                    marker = f"reminder_j1:{event.id}"
+                    dup = await db.execute(
+                        select(NotificationSent).where(NotificationSent.target == marker)
+                    )
+                    if dup.scalar_one_or_none():
+                        continue
+                    count = await send_push_notification_to_all(
+                        "üî• C'est demain !",
+                        f"{event.name} ‚Äî pr√©pare-toi, on se voit sur le dancefloor üíÉ",
+                        data={"type": "event_reminder", "event_id": event.id},
+                        db=db,
+                        notification_type="new_events",
+                    )
+                    db.add(NotificationSent(
+                        title="Rappel J-1", body=event.name,
+                        target=marker, recipients_count=count or 0,
+                    ))
+                    await db.commit()
+                    logger.info(f"üìÖ Rappel J-1 envoy√© pour {event.name} ({count} destinataires)")
+        except Exception as e:
+            logger.error(f"Event reminder loop error: {e}")
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup and shutdown"""
-    logger.info("🚀 Starting Invasion Latina API (SUPABASE)...")
+    logger.info("üöÄ Starting Invasion Latina API (SUPABASE)...")
     await init_db()
     
     if is_using_mock_keys():
         logger.warning("=" * 60)
-        logger.warning("⚠️  USING MOCK API KEYS - NOT FOR PRODUCTION!")
+        logger.warning("‚ö†Ô∏è  USING MOCK API KEYS - NOT FOR PRODUCTION!")
         logger.warning("=" * 60)
     
     # Initialize app settings (needed in every environment)
     await init_app_settings()
 
-    # Demo/seed data only outside production — never pollute the prod DB
+    # Demo/seed data only outside production ‚Äî never pollute the prod DB
     if settings.app_env != "production" and os.environ.get("RAILWAY_ENVIRONMENT") is None:
         await create_master_admin()
         await create_sample_event()
         await create_sample_products()
         await create_default_djs()
-    
+
+    reminder_task = asyncio.create_task(_event_reminder_loop())
+
     yield
-    
-    logger.info("👋 Shutting down Invasion Latina API...")
+
+    reminder_task.cancel()
+    logger.info("üëã Shutting down Invasion Latina API...")
     await close_db()
 
 # ============ FASTAPI APP INITIALIZATION ============
@@ -357,7 +396,7 @@ async def create_master_admin():
             )
             db.add(admin_user)
             await db.commit()
-            logger.info(f"✅ Master admin account ready: {admin_email}")
+            logger.info(f"‚úÖ Master admin account ready: {admin_email}")
 
 async def create_sample_event():
     """Create a sample upcoming event"""
@@ -376,10 +415,10 @@ async def create_sample_event():
             
             sample_event = Event(
                 name="Invasion Latina - New Year Edition",
-                description="The biggest Latino-Reggaeton party in Belgium is back! 🔥",
+                description="The biggest Latino-Reggaeton party in Belgium is back! üî•",
                 event_date=event_datetime,
                 venue_name="Mirano Continental",
-                venue_address="Chaussée de Louvain 38, 1210 Brussels",
+                venue_address="Chauss√©e de Louvain 38, 1210 Brussels",
                 lineup=[
                     {"name": "DJ Fuego", "role": "Resident DJ"},
                     {"name": "MC Latino", "role": "Host"}
@@ -415,7 +454,7 @@ async def create_sample_event():
             
             db.add(sample_event)
             await db.commit()
-            logger.info(f"✅ Created sample event on {event_datetime}")
+            logger.info(f"‚úÖ Created sample event on {event_datetime}")
 
 async def create_sample_products():
     """Create sample merchandise products"""
@@ -457,7 +496,7 @@ async def create_sample_products():
             for product in products:
                 db.add(product)
             await db.commit()
-            logger.info(f"✅ Created {len(products)} sample products")
+            logger.info(f"‚úÖ Created {len(products)} sample products")
 
 async def init_app_settings():
     """Initialize app settings if not exists"""
@@ -475,7 +514,7 @@ async def init_app_settings():
             )
             db.add(default_settings)
             await db.commit()
-            logger.info("✅ Created default app settings")
+            logger.info("‚úÖ Created default app settings")
 
 async def create_default_djs():
     """Create default DJs for Invasion Latina"""
@@ -498,7 +537,7 @@ async def create_default_djs():
             for dj in default_djs:
                 db.add(dj)
             await db.commit()
-            logger.info(f"✅ Created {len(default_djs)} default DJs")
+            logger.info(f"‚úÖ Created {len(default_djs)} default DJs")
 
 # ============ ROOT & HEALTH ENDPOINTS ============
 
@@ -540,7 +579,7 @@ async def setup_admin_account(request: Request, data: AdminSetupRequest, db: Asy
     """Create or reset admin account (secured by secret key).
 
     Disabled unless BOTH ADMIN_SETUP_SECRET and ADMIN_PASSWORD env vars are
-    set — there are no default values on purpose (the old defaults were
+    set ‚Äî there are no default values on purpose (the old defaults were
     public in the git history and must never be reused).
     """
     SETUP_SECRET = os.environ.get("ADMIN_SETUP_SECRET")
@@ -616,7 +655,7 @@ async def register(request: Request, user_data: UserCreate, db: AsyncSession = D
     )
     db.add(notification_prefs)
     await db.commit()
-    logger.info(f"✅ Created notification preferences for new user: {new_user.email}")
+    logger.info(f"‚úÖ Created notification preferences for new user: {new_user.email}")
     
     # Create access token
     access_token = create_access_token(data={"sub": new_user.id})
@@ -657,19 +696,110 @@ async def login(request: Request, credentials: UserLogin, db: AsyncSession = Dep
         access_token=access_token
     )
 
+# ============ PASSWORD RESET ============
+
+async def _send_email(to_email: str, subject: str, body: str) -> bool:
+    """Envoie un email texte via SMTP (False si non configur√© ou √©chec)."""
+    import smtplib
+    from email.mime.text import MIMEText
+
+    if not settings.smtp_host or not settings.smtp_user or not settings.smtp_password:
+        return False
+
+    def _send():
+        msg = MIMEText(body, "plain", "utf-8")
+        msg["Subject"] = subject
+        msg["From"] = settings.smtp_user
+        msg["To"] = to_email
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+            server.starttls()
+            server.login(settings.smtp_user, settings.smtp_password)
+            server.send_message(msg)
+
+    try:
+        await asyncio.to_thread(_send)
+        return True
+    except Exception as e:
+        logger.error(f"SMTP send failed: {e}")
+        return False
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(..., min_length=6, max_length=6)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+@app.post("/api/auth/forgot-password")
+@limiter.limit("3/minute")
+async def forgot_password(request: Request, data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+    """Envoie un code √† 6 chiffres par email (valide 15 min)."""
+    if not settings.smtp_host or not settings.smtp_user or not settings.smtp_password:
+        raise HTTPException(status_code=503, detail="Password reset unavailable")
+
+    result = await db.execute(select(User).where(User.email == data.email))
+    user = result.scalar_one_or_none()
+
+    # R√©ponse identique que l'email existe ou non (anti-√©num√©ration)
+    if user and user.hashed_password:
+        code = f"{secrets.randbelow(1000000):06d}"
+        user.reset_code = code
+        user.reset_code_expires = datetime.now(timezone.utc) + timedelta(minutes=15)
+        await db.commit()
+        sent = await _send_email(
+            user.email,
+            "Invasion Latina ‚Äî Ton code de r√©initialisation",
+            f"Hola {user.name},\n\nTon code de r√©initialisation : {code}\n\n"
+            "Il expire dans 15 minutes. Si tu n'as rien demand√©, ignore ce message.\n\n"
+            "Nos vemos en la pista üíÉ\nInvasion Latina",
+        )
+        if not sent:
+            raise HTTPException(status_code=503, detail="Could not send email")
+
+    return {"success": True, "message": "If this email exists, a code has been sent"}
+
+
+@app.post("/api/auth/reset-password")
+@limiter.limit("5/minute")
+async def reset_password(request: Request, data: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+    """V√©rifie le code et change le mot de passe."""
+    result = await db.execute(select(User).where(User.email == data.email))
+    user = result.scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+
+    if (
+        not user
+        or not user.reset_code
+        or not secrets.compare_digest(user.reset_code, data.code)
+        or not user.reset_code_expires
+        or user.reset_code_expires < now
+    ):
+        raise HTTPException(status_code=400, detail="Invalid or expired code")
+
+    user.hashed_password = hash_password(data.new_password)
+    user.reset_code = None
+    user.reset_code_expires = None
+    await db.commit()
+
+    return {"success": True, "message": "Password updated"}
+
+
 @app.post("/api/auth/social", response_model=UserResponse)
 @limiter.limit("10/minute")
 async def social_login(request: Request, auth_data: SocialAuthData, db: AsyncSession = Depends(get_db)):
     """Login/Register with Apple or Google.
 
     The identity (provider user id + email) comes EXCLUSIVELY from the
-    verified token — client-supplied email/user_id are never trusted.
+    verified token ‚Äî client-supplied email/user_id are never trusted.
     """
     try:
         verified = await verify_social_token(auth_data.provider, auth_data.id_token)
         email = verified["email"]
         provider_id = verified["provider_id"]
-        # Name is cosmetic only — Apple sends it client-side on first login
+        # Name is cosmetic only ‚Äî Apple sends it client-side on first login
         name = verified.get("name") or auth_data.name
 
         # For Apple Sign In, email might be absent from the token on rare cases
@@ -734,7 +864,7 @@ async def social_login(request: Request, auth_data: SocialAuthData, db: AsyncSes
             db.add(notification_prefs)
             await db.commit()
             
-            logger.info(f"✅ Created new user via {auth_data.provider}: {email}")
+            logger.info(f"‚úÖ Created new user via {auth_data.provider}: {email}")
         else:
             # Update provider ID if not set
             if auth_data.provider == 'apple' and not user.apple_id:
@@ -748,13 +878,13 @@ async def social_login(request: Request, auth_data: SocialAuthData, db: AsyncSes
             if name and name.lower() != 'user' and (not user.name or user.name.lower() == 'user' or user.name == 'Nuevo Miembro'):
                 user.name = name
                 await db.commit()
-                logger.info(f"✅ Updated user name to: {name}")
+                logger.info(f"‚úÖ Updated user name to: {name}")
             
             # Use stored name if no new name provided
             if not name or name.lower() == 'user':
                 name = user.name
             
-            logger.info(f"✅ Existing user logged in via {auth_data.provider}: {email}")
+            logger.info(f"‚úÖ Existing user logged in via {auth_data.provider}: {email}")
         
         access_token = create_access_token(data={"sub": user.id})
         
@@ -815,7 +945,7 @@ async def update_push_token(
     user.push_token_updated_at = datetime.now(timezone.utc)
     await db.commit()
     
-    logger.info(f"✅ Push token updated for user {user.email}: {push_token[:30]}...")
+    logger.info(f"‚úÖ Push token updated for user {user.email}: {push_token[:30]}...")
     
     return {"message": "Push token updated successfully"}
 
@@ -1096,7 +1226,7 @@ async def update_event_djs(
     event.selected_djs = dj_data.selected_djs
     await db.commit()
     
-    logger.info(f"✅ Updated DJs for event {event_id}: {dj_data.selected_djs}")
+    logger.info(f"‚úÖ Updated DJs for event {event_id}: {dj_data.selected_djs}")
     return {"message": "DJs selection updated successfully", "selected_djs": dj_data.selected_djs}
 
 # ============ SONG REQUEST ENDPOINTS ============
@@ -1118,15 +1248,15 @@ async def request_song(
     if not is_admin and (not settings or not settings.requests_enabled):
         raise HTTPException(
             status_code=403, 
-            detail="Les demandes de chansons sont désactivées pour le moment. Revenez pendant l'événement!"
+            detail="Les demandes de chansons sont d√©sactiv√©es pour le moment. Revenez pendant l'√©v√©nement!"
         )
     
     # Geolocation check (admins bypass this)
     if not is_admin:
-        # Mirano Brussels - Chaussée de Louvain 38, 1210 Saint-Josse-ten-Noode
+        # Mirano Brussels - Chauss√©e de Louvain 38, 1210 Saint-Josse-ten-Noode
         MIRANO_LAT = 50.8494
         MIRANO_LNG = 4.3714
-        MAX_DISTANCE_METERS = 50  # 50 mètres autour du Mirano
+        MAX_DISTANCE_METERS = 50  # 50 m√®tres autour du Mirano
         
         user_lat = song_data.get("latitude")
         user_lng = song_data.get("longitude")
@@ -1149,10 +1279,10 @@ async def request_song(
                 if distance > MAX_DISTANCE_METERS:
                     raise HTTPException(
                         status_code=403,
-                        detail=f"Vous devez être au Mirano Continental pour demander une chanson (vous êtes à {int(distance)}m)"
+                        detail=f"Vous devez √™tre au Mirano Continental pour demander une chanson (vous √™tes √† {int(distance)}m)"
                     )
             except (ValueError, TypeError):
-                raise HTTPException(status_code=400, detail="Coordonnées GPS invalides")
+                raise HTTPException(status_code=400, detail="Coordonn√©es GPS invalides")
         else:
             raise HTTPException(status_code=403, detail="Activez votre localisation pour demander une chanson")
         
@@ -1205,7 +1335,7 @@ async def request_song(
         if user_total_requests >= MAX_SONGS_PER_USER:
             raise HTTPException(
                 status_code=400,
-                detail=f"Vous avez déjà demandé {MAX_SONGS_PER_USER} chansons pour cette soirée. Limite atteinte!"
+                detail=f"Vous avez d√©j√† demand√© {MAX_SONGS_PER_USER} chansons pour cette soir√©e. Limite atteinte!"
             )
 
     # Check for existing request for this specific song
@@ -1221,7 +1351,7 @@ async def request_song(
     if existing:
         # Admins can bypass the duplicate check
         if not is_admin and user_id in (existing.requesters or []):
-            raise HTTPException(status_code=400, detail="Vous avez déjà demandé cette chanson")
+            raise HTTPException(status_code=400, detail="Vous avez d√©j√† demand√© cette chanson")
         
         existing.times_requested = (existing.times_requested or 1) + 1
         existing.votes = (existing.votes or 1) + 1
@@ -1246,17 +1376,17 @@ async def request_song(
                 try:
                     await send_push_notification_to_user(
                         user_id=user_id,
-                        title="🎵 Quota atteint !",
-                        body=f"Tu as fait tes {MAX_SONGS_PER_USER} demandes de musique pour cette soirée. Profite bien de la fête ! 🎉",
+                        title="üéµ Quota atteint !",
+                        body=f"Tu as fait tes {MAX_SONGS_PER_USER} demandes de musique pour cette soir√©e. Profite bien de la f√™te ! üéâ",
                         data={"type": "song_quota_reached", "event_id": event_id},
                         db=db
                     )
-                    logger.info(f"✅ Sent quota notification to user {user_id}")
+                    logger.info(f"‚úÖ Sent quota notification to user {user_id}")
                 except Exception as e:
-                    logger.error(f"❌ Failed to send quota notification: {e}")
+                    logger.error(f"‚ùå Failed to send quota notification: {e}")
         
         return {
-            "message": f"Demande ajoutée! '{existing.song_title}' a maintenant {existing.times_requested} demandes! 🔥",
+            "message": f"Demande ajout√©e! '{existing.song_title}' a maintenant {existing.times_requested} demandes! üî•",
             "request_id": existing.id,
             "song": f"{existing.song_title} by {existing.artist_name}",
             "times_requested": existing.times_requested
@@ -1301,17 +1431,17 @@ async def request_song(
             try:
                 await send_push_notification_to_user(
                     user_id=user_id,
-                    title="🎵 Quota atteint !",
-                    body=f"Tu as fait tes {MAX_SONGS_PER_USER} demandes de musique pour cette soirée. Profite bien de la fête ! 🎉",
+                    title="üéµ Quota atteint !",
+                    body=f"Tu as fait tes {MAX_SONGS_PER_USER} demandes de musique pour cette soir√©e. Profite bien de la f√™te ! üéâ",
                     data={"type": "song_quota_reached", "event_id": event_id},
                     db=db
                 )
-                logger.info(f"✅ Sent quota notification to user {user_id}")
+                logger.info(f"‚úÖ Sent quota notification to user {user_id}")
             except Exception as e:
-                logger.error(f"❌ Failed to send quota notification: {e}")
+                logger.error(f"‚ùå Failed to send quota notification: {e}")
     
     return {
-        "message": "Demande envoyée!",
+        "message": "Demande envoy√©e!",
         "request_id": new_request.id,
         "song": f"{song_data['song_title']} by {song_data['artist_name']}",
         "times_requested": 1
@@ -1367,8 +1497,8 @@ async def clear_all_song_requests(
     """Delete all song requests (Admin only)"""
     result = await db.execute(delete(SongRequest))
     await db.commit()
-    logger.info(f"✅ Cleared all song requests")
-    return {"message": "Toutes les demandes ont été supprimées"}
+    logger.info(f"‚úÖ Cleared all song requests")
+    return {"message": "Toutes les demandes ont √©t√© supprim√©es"}
 
 @app.post("/api/dj/vote/{request_id}")
 async def vote_for_song(
@@ -1427,8 +1557,8 @@ async def update_song_request(
             if status == "played":
                 await send_push_notification_to_user(
                     user_id=request.user_id,
-                    title="🎵 Votre chanson a été acceptée !",
-                    body=f"'{request.song_title}' par {request.artist_name} va être jouée !",
+                    title="üéµ Votre chanson a √©t√© accept√©e !",
+                    body=f"'{request.song_title}' par {request.artist_name} va √™tre jou√©e !",
                     data={"type": "song_request_accepted", "request_id": request_id},
                     db=db
                 )
@@ -1436,7 +1566,7 @@ async def update_song_request(
                 reason = request.rejection_label or request.rejection_reason or "Non disponible"
                 await send_push_notification_to_user(
                     user_id=request.user_id,
-                    title="🎵 Réponse à votre demande",
+                    title="üéµ R√©ponse √† votre demande",
                     body=f"'{request.song_title}' - {reason}",
                     data={"type": "song_request_rejected", "request_id": request_id, "reason": reason},
                     db=db
@@ -1500,7 +1630,7 @@ async def toggle_song_requests(
     return {
         "success": True,
         "requests_enabled": new_status,
-        "message": f"Les demandes de chansons sont maintenant {'ACTIVÉES' if new_status else 'DÉSACTIVÉES'}"
+        "message": f"Les demandes de chansons sont maintenant {'ACTIV√âES' if new_status else 'D√âSACTIV√âES'}"
     }
 
 @app.get("/api/settings/requests-status")
@@ -1715,7 +1845,7 @@ async def scan_event_qrcode(
     qr = result.scalar_one_or_none()
     
     if not qr:
-        raise HTTPException(status_code=404, detail="QR code invalide ou expiré")
+        raise HTTPException(status_code=404, detail="QR code invalide ou expir√©")
     
     user_id = current_user.id
     
@@ -1728,7 +1858,7 @@ async def scan_event_qrcode(
     existing_scan = result.scalar_one_or_none()
     
     if existing_scan:
-        raise HTTPException(status_code=400, detail="Tu as déjà scanné ce QR code!")
+        raise HTTPException(status_code=400, detail="Tu as d√©j√† scann√© ce QR code!")
     
     # Create scan record
     scan = EventQRScan(
@@ -1746,7 +1876,7 @@ async def scan_event_qrcode(
     user_in_session = user_result.scalar_one_or_none()
 
     if not user_in_session:
-        raise HTTPException(status_code=404, detail="Utilisateur non trouvé")
+        raise HTTPException(status_code=404, detail="Utilisateur non trouv√©")
 
     # Update user loyalty points on the properly attached user object
     user_in_session.loyalty_points = (user_in_session.loyalty_points or 0) + qr.coins_reward
@@ -1756,7 +1886,7 @@ async def scan_event_qrcode(
 
     return {
         "success": True,
-        "message": f"Félicitations! Tu as gagné {qr.coins_reward} Invasion Coins! 🎉",
+        "message": f"F√©licitations! Tu as gagn√© {qr.coins_reward} Invasion Coins! üéâ",
         "coins_earned": qr.coins_reward,
         "total_coins": user_in_session.loyalty_points,
         "event_name": qr.event_name
@@ -1880,7 +2010,7 @@ async def get_my_loyalty_points(
     for checkin in checkins:
         event = events_by_id.get(checkin.event_id)
         recent_check_ins.append({
-            "event_name": event.name if event else "Événement",
+            "event_name": event.name if event else "√âv√©nement",
             "points": checkin.points_earned or 5,
             "date": checkin.checked_in_at.isoformat() if checkin.checked_in_at else None
         })
@@ -1930,7 +2060,7 @@ async def claim_free_entry(
 ):
     """Claim a free entry voucher (costs 25 loyalty points)"""
     if (current_user.loyalty_points or 0) < 25:
-        raise HTTPException(status_code=400, detail="Tu as besoin de 25 points de fidélité")
+        raise HTTPException(status_code=400, detail="Tu as besoin de 25 points de fid√©lit√©")
     
     # Check for existing active voucher
     result = await db.execute(
@@ -1942,18 +2072,18 @@ async def claim_free_entry(
     existing = result.scalar_one_or_none()
     
     if existing:
-        raise HTTPException(status_code=400, detail="Tu as déjà une entrée gratuite active")
+        raise HTTPException(status_code=400, detail="Tu as d√©j√† une entr√©e gratuite active")
     
     # Re-query user with row lock to avoid race conditions on loyalty_points
     user_result = await db.execute(select(User).where(User.id == current_user.id).with_for_update())
     user_in_session = user_result.scalar_one_or_none()
 
     if not user_in_session:
-        raise HTTPException(status_code=404, detail="Utilisateur non trouvé")
+        raise HTTPException(status_code=404, detail="Utilisateur non trouv√©")
 
     # Re-check points with fresh data
     if (user_in_session.loyalty_points or 0) < 25:
-        raise HTTPException(status_code=400, detail="Tu as besoin de 25 points de fidélité")
+        raise HTTPException(status_code=400, detail="Tu as besoin de 25 points de fid√©lit√©")
 
     # Deduct points from the properly attached user object
     user_in_session.loyalty_points = (user_in_session.loyalty_points or 0) - 25
@@ -1971,7 +2101,7 @@ async def claim_free_entry(
     await db.refresh(voucher)
 
     return {
-        "message": "Entrée gratuite obtenue!",
+        "message": "Entr√©e gratuite obtenue!",
         "voucher": {
             "id": voucher.id,
             "user_id": voucher.user_id,
@@ -1983,21 +2113,123 @@ async def claim_free_entry(
 
 # ============ LEADERBOARD ============
 
+# ============ REWARDS CATALOG ============
+
+DEFAULT_REWARDS_CATALOG = [
+    {
+        "points": 25,
+        "icon": "ticket",
+        "claimable": True,
+        "title": {
+            "fr": "Entr√©e gratuite pour un ami",
+            "en": "Free entry for a friend",
+            "es": "Entrada gratis para un amigo",
+            "nl": "Gratis toegang voor een vriend",
+        },
+    },
+    {
+        "points": 50,
+        "icon": "musical-notes",
+        "claimable": False,
+        "title": {
+            "fr": "Requ√™te DJ prioritaire (bient√¥t)",
+            "en": "Priority DJ request (soon)",
+            "es": "Petici√≥n DJ prioritaria (pronto)",
+            "nl": "Prioritair DJ-verzoek (binnenkort)",
+        },
+    },
+    {
+        "points": 100,
+        "icon": "sparkles",
+        "claimable": False,
+        "title": {
+            "fr": "Surprise VIP (bient√¥t)",
+            "en": "VIP surprise (soon)",
+            "es": "Sorpresa VIP (pronto)",
+            "nl": "VIP-verrassing (binnenkort)",
+        },
+    },
+]
+
+
+@app.get("/api/loyalty/rewards")
+async def get_rewards_catalog(db: AsyncSession = Depends(get_db)):
+    """Catalogue des r√©compenses (configurable par l'admin)."""
+    result = await db.execute(select(AppSettings).where(AppSettings.id == 'global'))
+    app_settings = result.scalar_one_or_none()
+    catalog = None
+    if app_settings is not None:
+        catalog = getattr(app_settings, 'rewards_catalog', None)
+    return {"rewards": catalog or DEFAULT_REWARDS_CATALOG}
+
+
+class RewardsCatalogUpdate(BaseModel):
+    rewards: List[Dict[str, Any]] = Field(..., max_length=20)
+
+
+@app.put("/api/admin/rewards-catalog")
+async def update_rewards_catalog(
+    data: RewardsCatalogUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_supabase)
+):
+    """Met √† jour le catalogue de r√©compenses (Admin)."""
+    result = await db.execute(select(AppSettings).where(AppSettings.id == 'global'))
+    app_settings = result.scalar_one_or_none()
+    if not app_settings:
+        raise HTTPException(status_code=404, detail="Settings not found")
+    app_settings.rewards_catalog = data.rewards
+    await db.commit()
+    return {"success": True, "count": len(data.rewards)}
+
+
+# ============ APP ERROR REPORTING ============
+
+class AppErrorLog(BaseModel):
+    message: str = Field(..., max_length=2000)
+    stack: Optional[str] = Field(None, max_length=8000)
+    screen: Optional[str] = Field(None, max_length=200)
+    platform: Optional[str] = Field(None, max_length=50)
+    app_version: Optional[str] = Field(None, max_length=30)
+
+
+@app.post("/api/app/error-log")
+@limiter.limit("10/minute")
+async def log_app_error(request: Request, data: AppErrorLog):
+    """Re√ßoit les crashs/erreurs de l'app mobile (visibles dans les logs Railway)."""
+    logger.error(
+        f"[APP-CRASH] v{data.app_version or '?'} {data.platform or '?'} "
+        f"screen={data.screen or '?'} :: {data.message} :: {(data.stack or '')[:1500]}"
+    )
+    return {"success": True}
+
+
 @app.get("/api/social/leaderboard")
 async def get_leaderboard(db: AsyncSession = Depends(get_db)):
     """Get loyalty points leaderboard"""
     result = await db.execute(
-        select(User).order_by(User.loyalty_points.desc()).limit(50)
+        select(User)
+        .where(User.role == 'user')
+        .order_by(User.loyalty_points.desc())
+        .limit(50)
     )
     users = result.scalars().all()
-    
+
+    def display_name(full_name: str) -> str:
+        parts = (full_name or "").strip().split()
+        if not parts:
+            return "Invasor"
+        first = parts[0].capitalize()
+        return f"{first} {parts[1][0].upper()}." if len(parts) > 1 else first
+
     return [
         {
-            "name": user.name,
+            "rank": i + 1,
+            "name": display_name(user.name),
             "loyalty_points": user.loyalty_points or 0,
             "badges": user.badges or []
         }
-        for user in users
+        for i, user in enumerate(users)
     ]
 
 # ============ VIP BOOKINGS ============
@@ -2040,9 +2272,9 @@ async def create_vip_booking(
 
     # Notify admins about the new booking
     try:
-        event_name = event.name if event else "Événement"
+        event_name = event.name if event else "√âv√©nement"
         await send_push_notification_to_admins(
-            title="📋 Nouvelle demande de table !",
+            title="üìã Nouvelle demande de table !",
             body=f"{booking_data.name} - {booking_data.guests} pers. | {event_name}",
             data={"type": "new_booking_admin", "booking_id": booking.id},
             db=db
@@ -2053,7 +2285,7 @@ async def create_vip_booking(
     return {
         "success": True,
         "booking_id": booking.id,
-        "message": "Demande de réservation VIP envoyée!"
+        "message": "Demande de r√©servation VIP envoy√©e!"
     }
 
 @app.get("/api/vip/my-bookings")
@@ -2082,11 +2314,11 @@ async def get_my_vip_bookings(
 
         booking_list.append({
             "id": booking.id,
-            "event_name": event.name if event else "Événement inconnu",
+            "event_name": event.name if event else "√âv√©nement inconnu",
             "event_date": event.event_date.isoformat() if event and event.event_date else None,
             "event_banner": event.banner_image if event else None,
             "venue_name": event.venue_name if event else None,
-            "zone": booking.zone or "Non spécifié",
+            "zone": booking.zone or "Non sp√©cifi√©",
             "guests": booking.guests,
             "status": booking.status,
             "admin_notes": booking.admin_notes,
@@ -2152,7 +2384,7 @@ async def apply_referral_code(
         select(Referral).where(Referral.referred_id == current_user.id)
     )
     if result.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="Tu as déjà utilisé un code de parrainage")
+        raise HTTPException(status_code=400, detail="Tu as d√©j√† utilis√© un code de parrainage")
     
     # Find referrer (row lock to avoid race conditions on loyalty_points)
     result = await db.execute(
@@ -2171,7 +2403,7 @@ async def apply_referral_code(
     user_in_session = user_result.scalar_one_or_none()
     
     if not user_in_session:
-        raise HTTPException(status_code=404, detail="Utilisateur non trouvé")
+        raise HTTPException(status_code=404, detail="Utilisateur non trouv√©")
     
     # Create referral
     referral = Referral(
@@ -2191,7 +2423,7 @@ async def apply_referral_code(
     
     return {
         "success": True,
-        "message": "Code de parrainage appliqué! Tu as gagné 5 Invasion Coins!",
+        "message": "Code de parrainage appliqu√©! Tu as gagn√© 5 Invasion Coins!",
         "points_earned": 5,
         "total_points": user_in_session.loyalty_points
     }
@@ -2308,16 +2540,16 @@ async def get_welcome_content(db: AsyncSession = Depends(get_db)):
             "subtitle": "The biggest Latino-Reggaeton party in Belgium!"
         },
         "fr": {
-            "title": "Bienvenue à Invasion Latina",
-            "subtitle": "La plus grande fête Latino-Reggaeton de Belgique!"
+            "title": "Bienvenue √† Invasion Latina",
+            "subtitle": "La plus grande f√™te Latino-Reggaeton de Belgique!"
         },
         "es": {
             "title": "Bienvenido a Invasion Latina",
-            "subtitle": "¡La fiesta Latino-Reggaeton más grande de Bélgica!"
+            "subtitle": "¬°La fiesta Latino-Reggaeton m√°s grande de B√©lgica!"
         },
         "nl": {
             "title": "Welkom bij Invasion Latina",
-            "subtitle": "Het grootste Latino-Reggaeton feest in België!"
+            "subtitle": "Het grootste Latino-Reggaeton feest in Belgi√´!"
         }
     }
 
@@ -2453,7 +2685,7 @@ class AdminEventCreate(BaseModel):
     event_date: str
     description: Optional[str] = None
     venue_name: Optional[str] = "Mirano Continental"
-    venue_address: Optional[str] = "Chaussée de Louvain 38, 1210 Brussels"
+    venue_address: Optional[str] = "Chauss√©e de Louvain 38, 1210 Brussels"
     xceed_ticket_url: Optional[str] = None
     banner_image: Optional[str] = None
     lineup: Optional[List[Dict[str, str]]] = []
@@ -2478,11 +2710,11 @@ async def admin_create_event(
         ticket_categories = [
             {
                 "category": "standard",
-                "name": "Entrée Standard",
+                "name": "Entr√©e Standard",
                 "price": data.ticket_price,
                 "total_seats": 500,
                 "available_seats": 500,
-                "benefits": ["Accès général", "Piste de danse"]
+                "benefits": ["Acc√®s g√©n√©ral", "Piste de danse"]
             }
         ]
     elif data.ticket_price and ticket_categories:
@@ -2494,7 +2726,7 @@ async def admin_create_event(
         description=data.description,
         event_date=event_date,
         venue_name=data.venue_name or "Mirano Continental",
-        venue_address=data.venue_address or "Chaussée de Louvain 38, 1210 Brussels",
+        venue_address=data.venue_address or "Chauss√©e de Louvain 38, 1210 Brussels",
         xceed_ticket_url=data.xceed_ticket_url,
         banner_image=data.banner_image,
         lineup=data.lineup or [],
@@ -2569,11 +2801,11 @@ async def admin_update_event(
             event.ticket_categories = [
                 {
                     "category": "standard",
-                    "name": "Entrée Standard",
+                    "name": "Entr√©e Standard",
                     "price": data.ticket_price,
                     "total_seats": 500,
                     "available_seats": 500,
-                    "benefits": ["Accès général", "Piste de danse"]
+                    "benefits": ["Acc√®s g√©n√©ral", "Piste de danse"]
                 }
             ]
     
@@ -2604,6 +2836,7 @@ async def update_event_visibility(
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
     
+    gallery_just_published = bool(data.gallery_visible) and not event.gallery_visible
     if data.gallery_visible is not None:
         event.gallery_visible = data.gallery_visible
     if data.aftermovie_visible is not None:
@@ -2620,8 +2853,62 @@ async def update_event_visibility(
         event.event_type = data.event_type
     
     await db.commit()
-    
+
+    # Notifier tout le monde (une seule fois) quand les photos sont publi√©es
+    if gallery_just_published:
+        marker = f"gallery_published:{event.id}"
+        dup = await db.execute(select(NotificationSent).where(NotificationSent.target == marker))
+        if not dup.scalar_one_or_none():
+            count = await send_push_notification_to_all(
+                "üì∏ Les photos sont l√† !",
+                f"Revis la soir√©e {event.name} ‚Äî va voir si tu es dessus üî•",
+                data={"type": "gallery_published", "event_id": event.id},
+                db=db,
+                notification_type="new_events",
+            )
+            db.add(NotificationSent(
+                title="Photos publi√©es", body=event.name,
+                target=marker, recipients_count=count or 0,
+            ))
+            await db.commit()
+
     return {"success": True, "message": "Visibility updated"}
+
+@app.post("/api/admin/events/{event_id}/duplicate")
+async def admin_duplicate_event(
+    event_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_supabase)
+):
+    """Duplique un √©v√©nement (copie non visible, √† ajuster puis publier)."""
+    result = await db.execute(select(Event).where(Event.id == event_id))
+    event = result.scalar_one_or_none()
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+
+    copy = Event(
+        name=f"{event.name} (copie)",
+        description=event.description,
+        event_date=event.event_date + timedelta(days=7),
+        venue_name=event.venue_name,
+        venue_address=event.venue_address,
+        lineup=event.lineup,
+        ticket_categories=event.ticket_categories,
+        selected_djs=event.selected_djs,
+        xceed_ticket_url=event.xceed_ticket_url,
+        banner_image=event.banner_image,
+        gallery_visible=False,
+        aftermovie_visible=False,
+        visible_in_tickets=False,
+        is_featured=False,
+        event_type=event.event_type,
+        status='upcoming',
+    )
+    db.add(copy)
+    await db.commit()
+    await db.refresh(copy)
+    return {"success": True, "event_id": copy.id, "name": copy.name}
+
 
 @app.delete("/api/admin/events/{event_id}")
 async def admin_delete_event(
@@ -2740,7 +3027,7 @@ async def create_qr_code(
     
     return {
         "success": True,
-        "message": f"QR Code créé pour {event.name}",
+        "message": f"QR Code cr√©√© pour {event.name}",
         "qr_code": new_qr.qr_code,
         "points_value": new_qr.coins_reward
     }
@@ -2769,7 +3056,7 @@ async def toggle_qr_status(
     qr.is_active = not qr.is_active
     await db.commit()
     
-    status = "activé" if qr.is_active else "désactivé"
+    status = "activ√©" if qr.is_active else "d√©sactiv√©"
     return {"success": True, "message": f"QR Code {status}", "is_active": qr.is_active}
 
 
@@ -2839,10 +3126,10 @@ async def book_vip_table(
 
     # Notify admins (info@ and seba@) about the new booking
     try:
-        event_name = event.name if event else "Événement"
-        zone_label = data.zone or "Non spécifié"
+        event_name = event.name if event else "√âv√©nement"
+        zone_label = data.zone or "Non sp√©cifi√©"
         await send_push_notification_to_admins(
-            title="📋 Nouvelle demande de table !",
+            title="üìã Nouvelle demande de table !",
             body=f"{name} - {guests} pers. | Zone: {zone_label} | {event_name}",
             data={"type": "new_booking_admin", "booking_id": booking.id},
             db=db
@@ -2853,7 +3140,7 @@ async def book_vip_table(
     return {
         "success": True,
         "booking_id": booking.id,
-        "message": "Demande de réservation VIP envoyée!"
+        "message": "Demande de r√©servation VIP envoy√©e!"
     }
 
 @app.get("/api/admin/vip-bookings")
@@ -2899,7 +3186,7 @@ async def get_all_vip_bookings(
             "guests": booking.guests,
             "guest_count": booking.guests,
             # VIP details
-            "zone": booking.zone or "Non spécifié",
+            "zone": booking.zone or "Non sp√©cifi√©",
             "package": booking.package or "Standard",
             "total_price": booking.total_price or 0,
             "bottle_preferences": booking.bottle_preferences,
@@ -2951,15 +3238,15 @@ async def update_vip_booking_status(
             
             if data.status == "confirmed":
                 if is_vip:
-                    title = "🎉 Réservation VIP confirmée !"
-                    body = f"Votre table VIP pour {booking.guests} personnes est confirmée !"
+                    title = "üéâ R√©servation VIP confirm√©e !"
+                    body = f"Votre table VIP pour {booking.guests} personnes est confirm√©e !"
                 else:
-                    title = "🎉 Réservation de table confirmée !"
-                    body = f"Votre table pour {booking.guests} personnes est confirmée !"
+                    title = "üéâ R√©servation de table confirm√©e !"
+                    body = f"Votre table pour {booking.guests} personnes est confirm√©e !"
                 
                 # Add confirmation message if provided
                 if data.confirmation_message:
-                    body += f"\n\n📋 {data.confirmation_message}"
+                    body += f"\n\nüìã {data.confirmation_message}"
                 
                 await send_push_notification_to_user(
                     user_id=booking.user_id,
@@ -2971,11 +3258,11 @@ async def update_vip_booking_status(
             elif data.status == "rejected":
                 reason_text = data.rejection_reason or "Non disponible"
                 if is_vip:
-                    title = "Réservation VIP refusée"
-                    body = f"Votre demande de table VIP n'a pas pu être acceptée. Raison: {reason_text}"
+                    title = "R√©servation VIP refus√©e"
+                    body = f"Votre demande de table VIP n'a pas pu √™tre accept√©e. Raison: {reason_text}"
                 else:
-                    title = "Réservation de table refusée"
-                    body = f"Votre demande de table n'a pas pu être acceptée. Raison: {reason_text}"
+                    title = "R√©servation de table refus√©e"
+                    body = f"Votre demande de table n'a pas pu √™tre accept√©e. Raison: {reason_text}"
                 
                 await send_push_notification_to_user(
                     user_id=booking.user_id,
@@ -3131,7 +3418,7 @@ async def update_user_profile(
     
     if data.name is not None:
         user_in_session.name = data.name.strip()
-        logger.info(f"✅ Updated user name to: {data.name}")
+        logger.info(f"‚úÖ Updated user name to: {data.name}")
     
     if data.language is not None:
         user_in_session.language = data.language
@@ -3157,7 +3444,7 @@ async def delete_user_account(
 ):
     """Delete user's account and all associated data (Apple App Store requirement)"""
     user_id = current_user.id
-    logger.info(f"🗑️ Deleting account for user: {current_user.email}")
+    logger.info(f"üóëÔ∏è Deleting account for user: {current_user.email}")
     
     try:
         # Delete all user's data in order (respecting foreign key constraints)
@@ -3202,12 +3489,12 @@ async def delete_user_account(
         await db.execute(delete(User).where(User.id == user_id))
         
         await db.commit()
-        logger.info(f"✅ Successfully deleted account for user: {current_user.email}")
+        logger.info(f"‚úÖ Successfully deleted account for user: {current_user.email}")
         
         return {"success": True, "message": "Account deleted successfully"}
     except Exception as e:
         await db.rollback()
-        logger.error(f"❌ Error deleting account: {e}")
+        logger.error(f"‚ùå Error deleting account: {e}")
         raise HTTPException(status_code=500, detail="Error deleting account")
 
 # ============ MEDIA GALLERIES ============
@@ -3302,7 +3589,7 @@ async def scan_loyalty_qr(
     qr = result.scalar_one_or_none()
     
     if not qr:
-        raise HTTPException(status_code=404, detail="QR code invalide ou expiré")
+        raise HTTPException(status_code=404, detail="QR code invalide ou expir√©")
     
     user_id = str(current_user.id)
     qr_id = str(qr.id)
@@ -3316,7 +3603,7 @@ async def scan_loyalty_qr(
     existing_scan = result.scalar_one_or_none()
     
     if existing_scan:
-        raise HTTPException(status_code=400, detail="Tu as déjà scanné ce QR code!")
+        raise HTTPException(status_code=400, detail="Tu as d√©j√† scann√© ce QR code!")
     
     try:
         # Create scan record
@@ -3335,7 +3622,7 @@ async def scan_loyalty_qr(
         user_in_session = user_result.scalar_one_or_none()
 
         if not user_in_session:
-            raise HTTPException(status_code=404, detail="Utilisateur non trouvé")
+            raise HTTPException(status_code=404, detail="Utilisateur non trouv√©")
 
         # Update user loyalty points on the properly attached user object
         user_in_session.loyalty_points = (user_in_session.loyalty_points or 0) + qr.coins_reward
@@ -3345,7 +3632,7 @@ async def scan_loyalty_qr(
         
         return {
             "success": True,
-            "message": f"Félicitations! Tu as gagné {qr.coins_reward} Invasion Coins! 🎉",
+            "message": f"F√©licitations! Tu as gagn√© {qr.coins_reward} Invasion Coins! üéâ",
             "coins_earned": qr.coins_reward,
             "total_coins": user_in_session.loyalty_points,
             "event_name": qr.event_name
@@ -3354,9 +3641,9 @@ async def scan_loyalty_qr(
         await db.rollback()
         error_str = str(e).lower()
         if "unique" in error_str or "duplicate" in error_str:
-            raise HTTPException(status_code=400, detail="Tu as déjà scanné ce QR code!")
+            raise HTTPException(status_code=400, detail="Tu as d√©j√† scann√© ce QR code!")
         logger.error(f"Error scanning QR: {e}")
-        raise HTTPException(status_code=500, detail="Erreur lors du scan. Veuillez réessayer.")
+        raise HTTPException(status_code=500, detail="Erreur lors du scan. Veuillez r√©essayer.")
 
 @app.post("/api/loyalty/claim-reward")
 @limiter.limit("10/minute")
@@ -3367,7 +3654,7 @@ async def claim_loyalty_reward(
 ):
     """Claim a free entry reward (costs 25 loyalty points)"""
     if (current_user.loyalty_points or 0) < 25:
-        raise HTTPException(status_code=400, detail="Tu as besoin de 25 points de fidélité")
+        raise HTTPException(status_code=400, detail="Tu as besoin de 25 points de fid√©lit√©")
     
     # Check for existing active voucher
     result = await db.execute(
@@ -3379,18 +3666,18 @@ async def claim_loyalty_reward(
     existing = result.scalar_one_or_none()
     
     if existing:
-        raise HTTPException(status_code=400, detail="Tu as déjà une entrée gratuite active")
+        raise HTTPException(status_code=400, detail="Tu as d√©j√† une entr√©e gratuite active")
     
     # Re-query user with row lock to avoid race conditions on loyalty_points
     user_result = await db.execute(select(User).where(User.id == current_user.id).with_for_update())
     user_in_session = user_result.scalar_one_or_none()
 
     if not user_in_session:
-        raise HTTPException(status_code=404, detail="Utilisateur non trouvé")
+        raise HTTPException(status_code=404, detail="Utilisateur non trouv√©")
 
     # Re-check points with fresh data
     if (user_in_session.loyalty_points or 0) < 25:
-        raise HTTPException(status_code=400, detail="Tu as besoin de 25 points de fidélité")
+        raise HTTPException(status_code=400, detail="Tu as besoin de 25 points de fid√©lit√©")
 
     # Deduct points from the properly attached user object
     user_in_session.loyalty_points = (user_in_session.loyalty_points or 0) - 25
@@ -3409,7 +3696,7 @@ async def claim_loyalty_reward(
 
     return {
         "success": True,
-        "message": "Entrée gratuite obtenue!",
+        "message": "Entr√©e gratuite obtenue!",
         "voucher": {
             "id": voucher.id,
             "user_id": voucher.user_id,
@@ -3461,7 +3748,7 @@ async def admin_scan_checkin(
     existing = result.scalar_one_or_none()
     
     if existing:
-        raise HTTPException(status_code=400, detail="Déjà check-in pour cet événement")
+        raise HTTPException(status_code=400, detail="D√©j√† check-in pour cet √©v√©nement")
     
     # Get user (row lock to avoid race conditions on loyalty_points)
     result = await db.execute(select(User).where(User.id == user_id).with_for_update())
@@ -3487,7 +3774,7 @@ async def admin_scan_checkin(
     
     return {
         "success": True,
-        "message": f"Check-in réussi! {user.name} a gagné 5 points",
+        "message": f"Check-in r√©ussi! {user.name} a gagn√© 5 points",
         "user_name": user.name,
         "points_earned": 5,
         "total_points": user.loyalty_points
@@ -3543,7 +3830,7 @@ async def get_all_dj_requests(
     if default_total > 0:
         event_stats.insert(0, {
             "id": "default_event",
-            "name": "Événement actuel",
+            "name": "√âv√©nement actuel",
             "date": None,
             "pending": default_pending,
             "played": default_played,
@@ -3595,7 +3882,7 @@ async def broadcast_notification(
     
     return {
         "success": True,
-        "message": f"Notification envoyée à {sent_count} utilisateurs",
+        "message": f"Notification envoy√©e √† {sent_count} utilisateurs",
         "sent_count": sent_count
     }
 
@@ -3662,7 +3949,7 @@ async def start_event(
     
     return {
         "success": True,
-        "message": "Événement démarré! Les demandes de chansons sont activées.",
+        "message": "√âv√©nement d√©marr√©! Les demandes de chansons sont activ√©es.",
         "requests_enabled": True,
         "current_event_id": settings.current_event_id
     }
@@ -3692,7 +3979,7 @@ async def end_event(
     
     return {
         "success": True,
-        "message": "Événement terminé. Les demandes de chansons sont désactivées.",
+        "message": "√âv√©nement termin√©. Les demandes de chansons sont d√©sactiv√©es.",
         "requests_enabled": False
     }
 
@@ -3797,7 +4084,7 @@ async def validate_free_entry(
     
     return {
         "success": True,
-        "message": "Entrée gratuite validée!",
+        "message": "Entr√©e gratuite valid√©e!",
         "user_name": voucher.user_name,
         "user_email": voucher.user_email
     }
@@ -3821,7 +4108,7 @@ async def delete_photo(
     await db.delete(photo)
     await db.commit()
     
-    return {"success": True, "message": "Photo supprimée"}
+    return {"success": True, "message": "Photo supprim√©e"}
 
 @app.delete("/api/admin/gallery/{event_id}/clear")
 async def clear_event_gallery(
@@ -3833,7 +4120,7 @@ async def clear_event_gallery(
     result = await db.execute(delete(Photo).where(Photo.event_id == event_id))
     await db.commit()
     
-    return {"success": True, "message": "Galerie vidée"}
+    return {"success": True, "message": "Galerie vid√©e"}
 
 @app.delete("/api/admin/aftermovies/{aftermovie_id}")
 async def delete_aftermovie(
@@ -3851,7 +4138,7 @@ async def delete_aftermovie(
     await db.delete(aftermovie)
     await db.commit()
     
-    return {"success": True, "message": "Aftermovie supprimé"}
+    return {"success": True, "message": "Aftermovie supprim√©"}
 
 @app.delete("/api/admin/aftermovies/clear-all")
 async def clear_all_aftermovies(
@@ -3862,7 +4149,7 @@ async def clear_all_aftermovies(
     await db.execute(delete(Aftermovie))
     await db.commit()
     
-    return {"success": True, "message": "Tous les aftermovies supprimés"}
+    return {"success": True, "message": "Tous les aftermovies supprim√©s"}
 
 # ============ ADMIN DJ MANAGEMENT ============
 
@@ -3901,7 +4188,7 @@ async def create_dj(
     await db.commit()
     await db.refresh(dj)
     
-    return {"success": True, "dj_id": dj.id, "message": f"DJ {data.name} ajouté"}
+    return {"success": True, "dj_id": dj.id, "message": f"DJ {data.name} ajout√©"}
 
 @app.put("/api/admin/djs/{dj_id}")
 async def update_dj(
@@ -3927,7 +4214,7 @@ async def update_dj(
     
     await db.commit()
     
-    return {"success": True, "message": f"DJ {data.name} mis à jour"}
+    return {"success": True, "message": f"DJ {data.name} mis √† jour"}
 
 @app.delete("/api/admin/djs/{dj_id}")
 async def delete_dj(
@@ -3945,13 +4232,13 @@ async def delete_dj(
     await db.delete(dj)
     await db.commit()
     
-    return {"success": True, "message": "DJ supprimé"}
+    return {"success": True, "message": "DJ supprim√©"}
 
 # ============ MULTI-PHOTO UPLOAD ============
 
 class MultiPhotoUpload(BaseModel):
     event_id: str
-    photo_urls: List[str] = Field(..., max_length=100)  # max 100 URLs par requête
+    photo_urls: List[str] = Field(..., max_length=100)  # max 100 URLs par requ√™te
 
 @app.post("/api/admin/media/photos/bulk")
 async def bulk_upload_photos(
@@ -3981,6 +4268,6 @@ async def bulk_upload_photos(
     
     return {
         "success": True,
-        "message": f"{len(photos_added)} photos ajoutées",
+        "message": f"{len(photos_added)} photos ajout√©es",
         "count": len(photos_added)
     }
