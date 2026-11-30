@@ -2119,7 +2119,7 @@ async def claim_free_entry(
 
 VALET_SLOT_CAPACITY = 3          # voitures max par créneau de 15 min
 VALET_SLOT_MINUTES = 15
-VALET_WINDOW_BEFORE_MIN = 30     # créneaux dès 30 min avant le début de l'événement
+VALET_WINDOW_BEFORE_MIN = 0      # créneaux à partir de l'heure de début de l'événement (23h)
 VALET_WINDOW_AFTER_MIN = 180     # jusqu'à 3h après
 
 # Statuts occupant une place dans un créneau
