@@ -20,10 +20,13 @@ load_dotenv(Path(__file__).parent.parent / '.env')
 config = context.config
 
 # Set sqlalchemy.url from environment variable
-# Use sync URL (without +asyncpg) for Alembic
+# Alembic runs synchronously: force the sync psycopg2 driver even when
+# DATABASE_URL is declared with +asyncpg (as on Railway)
 database_url = os.environ.get('DATABASE_URL')
 if database_url:
-    config.set_main_option('sqlalchemy.url', database_url)
+    database_url = database_url.replace('postgresql+asyncpg://', 'postgresql://')
+    # escape % for configparser interpolation (passwords may contain it)
+    config.set_main_option('sqlalchemy.url', database_url.replace('%', '%%'))
 
 # Interpret the config file for Python logging.
 if config.config_file_name is not None:
