@@ -44,6 +44,10 @@ class User(Base):
     # Referral system
     referral_code = Column(String(20), unique=True, nullable=True)
     referred_by = Column(String(36), nullable=True)
+
+    # Password reset (6-digit code sent by email)
+    reset_code = Column(String(10), nullable=True)
+    reset_code_expires = Column(DateTime(timezone=True), nullable=True)
     
     # Timestamps
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -65,7 +69,7 @@ class Event(Base):
     description = Column(Text, nullable=True)
     event_date = Column(DateTime(timezone=True), nullable=False, index=True)
     venue_name = Column(String(255), default='Mirano Continental')
-    venue_address = Column(String(500), default='Chaussée de Louvain 38, 1210 Brussels')
+    venue_address = Column(String(500), default='Chauss√©e de Louvain 38, 1210 Brussels')
     
     lineup = Column(JSON, default=list)
     ticket_categories = Column(JSON, default=list)
@@ -252,6 +256,7 @@ class AppSettings(Base):
     requests_enabled = Column(Boolean, default=False)
     current_event_id = Column(String(36), nullable=True)
     loyalty_qr_version = Column(Integer, default=1)
+    rewards_catalog = Column(JSON, nullable=True)  # [{points, title_fr/en/es/nl, icon, claimable}]
     
     # Welcome content (multilingual)
     welcome_content = Column(JSON, nullable=True)
