@@ -15,6 +15,7 @@ import { useRouter } from 'expo-router';
 import { theme } from '../../src/config/theme';
 import api from '../../src/config/api';
 import { useLanguage } from '../../src/context/LanguageContext';
+import logger from '../../src/config/logger';
 
 interface AppSettings {
   requests_enabled: boolean;
@@ -37,7 +38,7 @@ export default function EventSettingsScreen() {
       const response = await api.get('/admin/settings');
       setSettings(response.data);
     } catch (error: any) {
-      console.error('Error fetching settings:', error);
+      logger.error('Error fetching settings:', error);
       Alert.alert('Erreur', 'Impossible de charger les paramètres');
     } finally {
       setLoading(false);
@@ -136,7 +137,7 @@ export default function EventSettingsScreen() {
         </TouchableOpacity>
         <View style={styles.headerText}>
           <Text style={styles.title}>⚙️ Paramètres Événement</Text>
-          <Text style={styles.subtitle}>Gérer l'événement en cours</Text>
+          <Text style={styles.subtitle}>Gérer l&apos;événement en cours</Text>
         </View>
       </View>
 
@@ -220,7 +221,7 @@ export default function EventSettingsScreen() {
               <>
                 <Ionicons name="play-circle" size={28} color="white" />
                 <View style={styles.actionTextContainer}>
-                  <Text style={styles.actionButtonText}>Démarrer l'événement</Text>
+                  <Text style={styles.actionButtonText}>Démarrer l&apos;événement</Text>
                   <Text style={styles.actionButtonDesc}>Active les demandes de chansons</Text>
                 </View>
               </>
@@ -239,7 +240,7 @@ export default function EventSettingsScreen() {
               <>
                 <Ionicons name="stop-circle" size={28} color="white" />
                 <View style={styles.actionTextContainer}>
-                  <Text style={styles.actionButtonText}>Terminer l'événement</Text>
+                  <Text style={styles.actionButtonText}>Terminer l&apos;événement</Text>
                   <Text style={styles.actionButtonDesc}>Désactive tout & nouveau QR code</Text>
                 </View>
               </>
@@ -268,7 +269,7 @@ export default function EventSettingsScreen() {
           <View style={styles.infoCard}>
             <Ionicons name="time" size={20} color={theme.colors.primary} />
             <Text style={styles.infoText}>
-              Heures d'événement: 23h00 - 06h00
+              Heures d&apos;événement: 23h00 - 06h00
             </Text>
           </View>
         </View>
